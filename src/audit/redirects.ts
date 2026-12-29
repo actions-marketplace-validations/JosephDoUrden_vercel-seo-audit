@@ -15,11 +15,24 @@ import {
   getOrigin,
 } from '../utils/url.js';
 
+// How far the audited URL moved: `none` when only the scheme or a trailing
+// slash changed (HTTP_NO_HTTPS_REDIRECT and TRAILING_SLASH_REDIRECT cover those),
+// `www` when the host only gained or lost `www.`, `elsewhere` for anything else.
+function targetMove(from: string, to: string): 'none' | 'www' | 'elsewhere' {
+  const a = new URL(from);
+  const b = new URL(to);
+  const rest = (u: URL) => `${u.port}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  if (rest(a) !== rest(b)) return 'elsewhere';
+  if (a.hostname === b.hostname) return 'none';
+  const bare = (host: string) => host.replace(/^www\./, '');
+  return bare(a.hostname) === bare(b.hostname) ? 'www' : 'elsewhere';
+}
+
 export async function auditRedirects(ctx: AuditContext): Promise<AuditFinding[]> {
   const findings: AuditFinding[] = [];
   const { normalizedUrl, fetchOptions } = ctx;
 
-  // 1. Homepage redirect chain
+  // 1. Redirect chain of the audited page
   const chain = await followRedirectChain(normalizedUrl, fetchOptions);
 
   if (chain.isCircular) {
@@ -27,7 +40,7 @@ export async function auditRedirects(ctx: AuditContext): Promise<AuditFinding[]>
       code: 'REDIRECT_LOOP',
       severity: 'error',
       category: 'redirect',
-      message: 'Redirect loop detected on homepage',
+      message: 'Redirect loop detected on the audited page',
       explanation:
         'A redirect loop prevents search engines and users from reaching your page, causing crawl failures.',
       suggestion: 'Check your server configuration and middleware for circular redirects.',
@@ -47,6 +60,26 @@ export async function auditRedirects(ctx: AuditContext): Promise<AuditFinding[]>
       details: { hops: chain.hops, finalUrl: chain.finalUrl },
       url: normalizedUrl,
     });
+  }
+
+  // 1b. The audited URL itself lands somewhere else, so every page check
+  // describes the destination rather than the URL that was asked for.
+  if (!chain.isCircular && chain.hops.length > 0) {
+    const move = targetMove(normalizedUrl, chain.finalUrl);
+    if (move !== 'none') {
+      findings.push({
+        code: 'TARGET_REDIRECTED',
+        severity: move === 'www' ? 'info' : 'warning',
+        category: 'redirect',
+        message: `The audited URL redirects to ${chain.finalUrl}`,
+        explanation:
+          'Search Console reports a URL like this as "Page with redirect" and does not index it. The checks below describe the destination, not the URL you asked for.',
+        suggestion:
+          'Audit the destination URL directly. If the redirect is unintended, fix it in next.config.js redirects, middleware or vercel.json.',
+        details: { from: normalizedUrl, to: chain.finalUrl, hops: chain.hops, status: chain.hops[0].status },
+        url: normalizedUrl,
+      });
+    }
   }
 
   // 2. HTTP → HTTPS check
@@ -90,7 +123,15 @@ export async function auditRedirects(ctx: AuditContext): Promise<AuditFinding[]>
     const testUrl = hasTrailingSlash(normalizedUrl) ? withoutSlash : withSlash;
 
     const slashRes = await fetchWithoutRedirect(testUrl, fetchOptions);
-    if (slashRes.status >= 300 && slashRes.status < 400) {
+    const location = slashRes.headers.get('location');
+    const slashTarget = location ? new URL(location, testUrl).href : undefined;
+    // A probe that lands where the audited URL already redirected is the same
+    // redirect seen again, and TARGET_REDIRECTED has reported it.
+    const reobserved =
+      slashTarget !== undefined &&
+      chain.hops.length > 0 &&
+      (slashTarget === chain.finalUrl || chain.hops.some((hop) => hop.location === slashTarget));
+    if (slashRes.status >= 300 && slashRes.status < 400 && !reobserved) {
       const status = slashRes.status;
       findings.push({
         code: 'TRAILING_SLASH_REDIRECT',
@@ -111,15 +152,15 @@ export async function auditRedirects(ctx: AuditContext): Promise<AuditFinding[]>
 
   // 4. Meta refresh detection
   try {
-    const page = await fetchPage(normalizedUrl, fetchOptions);
-    const metaRefreshUrl = getMetaRefresh(page.body);
+    const html = ctx.html ?? (await fetchPage(normalizedUrl, fetchOptions)).body;
+    const metaRefreshUrl = getMetaRefresh(html);
 
     if (metaRefreshUrl) {
       findings.push({
         code: 'META_REFRESH_REDIRECT',
         severity: 'warning',
         category: 'redirect',
-        message: 'Meta refresh redirect detected on homepage',
+        message: 'Meta refresh redirect detected on the audited page',
         explanation:
           'Meta refresh redirects are slower than server-side redirects and may confuse search engines.',
         suggestion:

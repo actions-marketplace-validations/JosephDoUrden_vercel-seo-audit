@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   getCanonicalUrl,
+  getCanonicalLinks,
   getNoindexDirective,
   getMetaRefresh,
   getMetaTag,
@@ -10,6 +11,8 @@ import {
   getFaviconLinks,
   getHreflangLinks,
   getImages,
+  getHeadScripts,
+  locateMetadata,
 } from './html-parser.js';
 
 function html(head: string): string {
@@ -59,6 +62,24 @@ describe('getNoindexDirective', () => {
 
   it('is case-insensitive', () => {
     expect(getNoindexDirective(html('<meta name="robots" content="NOINDEX">'))).toBe(true);
+  });
+
+  it('matches the meta name case-insensitively', () => {
+    expect(getNoindexDirective(html('<meta name="ROBOTS" content="noindex">'))).toBe(true);
+    expect(getNoindexDirective(html('<meta name="GoogleBot" content="noindex">'))).toBe(true);
+  });
+
+  it('treats none as noindex', () => {
+    expect(getNoindexDirective(html('<meta name="robots" content="none">'))).toBe(true);
+    expect(getNoindexDirective(html('<meta name="googlebot" content="NONE, nosnippet">'))).toBe(true);
+  });
+
+  it('does not match none inside another word', () => {
+    expect(getNoindexDirective(html('<meta name="robots" content="nonexistent"><meta name="googlebot" content="all"><meta name="robots" content="index, follow"><meta name="robots" content="noneed">'))).toBe(false);
+  });
+
+  it('ignores other meta names that mention noindex', () => {
+    expect(getNoindexDirective(html('<meta name="description" content="noindex">'))).toBe(false);
   });
 });
 
@@ -329,5 +350,146 @@ describe('getImages', () => {
   it('skips images without src', () => {
     const images = getImages(body('<img alt="no src">'));
     expect(images).toHaveLength(0);
+  });
+});
+
+describe('getHeadScripts', () => {
+  it('extracts src, type and the boolean attributes', () => {
+    const scripts = getHeadScripts(
+      html('<script src="/a.js"></script><script type="application/ld+json">{}</script><script src="/b.js" async defer nomodule></script>')
+    );
+    expect(scripts).toEqual([
+      { src: '/a.js', type: null, async: false, defer: false, noModule: false },
+      { src: null, type: 'application/ld+json', async: false, defer: false, noModule: false },
+      { src: '/b.js', type: null, async: true, defer: true, noModule: true },
+    ]);
+  });
+
+  it('ignores scripts in body and in comments', () => {
+    const scripts = getHeadScripts(
+      '<html><head><!-- <script src="/old.js"></script> --></head><body><script src="/body.js"></script></body></html>'
+    );
+    expect(scripts).toHaveLength(0);
+  });
+
+  it('keeps a > inside a quoted attribute value', () => {
+    const scripts = getHeadScripts(html('<script data-cfg="a>b" src="/a.js"></script>'));
+    expect(scripts).toEqual([{ src: '/a.js', type: null, async: false, defer: false, noModule: false }]);
+  });
+});
+
+describe('locateMetadata', () => {
+  const ALL = `<title>T</title>
+    <meta name="description" content="D">
+    <link rel="canonical" href="https://example.com/">
+    <meta property="og:title" content="T">
+    <meta property="og:description" content="D">
+    <meta property="og:image" content="https://example.com/og.png">`;
+
+  it('puts tags in <head> under head', () => {
+    const { head, bodyOnly } = locateMetadata(html(ALL));
+    expect([...head].sort()).toEqual(
+      ['canonical', 'description', 'og:description', 'og:image', 'og:title', 'title'],
+    );
+    expect(bodyOnly.size).toBe(0);
+  });
+
+  it('reports tags found only under <body> as body-only', () => {
+    const { head, bodyOnly } = locateMetadata(body(ALL));
+    expect(head.size).toBe(0);
+    expect([...bodyOnly].sort()).toEqual(
+      ['canonical', 'description', 'og:description', 'og:image', 'og:title', 'title'],
+    );
+  });
+
+  it('does not call a tag body-only when it is also in <head>', () => {
+    const { head, bodyOnly } = locateMetadata(
+      '<html><head><title>T</title></head><body><title>T</title><meta name="description" content="D"></body></html>',
+    );
+    expect([...head]).toEqual(['title']);
+    expect([...bodyOnly]).toEqual(['description']);
+  });
+
+  it('leaves missing tags out of both sets', () => {
+    const { head, bodyOnly } = locateMetadata(html('<meta charset="utf-8">'));
+    expect(head.size).toBe(0);
+    expect(bodyOnly.size).toBe(0);
+  });
+
+  it('reads og tags set with name= as well as property=', () => {
+    const { bodyOnly } = locateMetadata(body('<meta name="og:image" content="/og.png">'));
+    expect([...bodyOnly]).toEqual(['og:image']);
+  });
+
+  it('does not count an inline SVG title as the page title', () => {
+    const { head, bodyOnly } = locateMetadata(
+      body('<svg viewBox="0 0 1 1"><title>Close</title><path d="M0 0"/></svg>'),
+    );
+    expect(head.size).toBe(0);
+    expect(bodyOnly.size).toBe(0);
+  });
+
+  it('does not count metadata inside a <template> as page metadata', () => {
+    const { head, bodyOnly } = locateMetadata(
+      body('<template><title>T</title><meta name="description" content="D"></template>'),
+    );
+    expect(head.size).toBe(0);
+    expect(bodyOnly.size).toBe(0);
+  });
+
+  it('treats tags before any content as head when the document has no <head>', () => {
+    const { head, bodyOnly } = locateMetadata(
+      '<title>T</title><meta name="description" content="D"><p>Hello</p>',
+    );
+    expect([...head].sort()).toEqual(['description', 'title']);
+    expect(bodyOnly.size).toBe(0);
+  });
+
+  it('returns empty sets for an empty document', () => {
+    const { head, bodyOnly } = locateMetadata('');
+    expect(head.size).toBe(0);
+    expect(bodyOnly.size).toBe(0);
+  });
+});
+
+describe('getCanonicalLinks', () => {
+  it('returns each canonical with whether it sits in <head>', () => {
+    const links = getCanonicalLinks(
+      '<html><head><link rel="canonical" href="https://example.com/a"></head><body><p>x</p><link rel="canonical" href="https://example.com/b"></body></html>',
+    );
+    expect(links).toEqual([
+      { href: 'https://example.com/a', inHead: true },
+      { href: 'https://example.com/b', inHead: false },
+    ]);
+  });
+
+  it('matches rel as a case-insensitive token list', () => {
+    const links = getCanonicalLinks(html('<link rel="Canonical" href="/a"><link rel="nofollow canonical" href="/b">'));
+    expect(links.map((l) => l.href)).toEqual(['/a', '/b']);
+  });
+
+  it('trims the href and skips an empty one', () => {
+    const links = getCanonicalLinks(html('<link rel="canonical" href="  /a  "><link rel="canonical" href="">'));
+    expect(links).toEqual([{ href: '/a', inHead: true }]);
+  });
+
+  it('skips canonicals that annotate an alternate version (hreflang, lang, media, type)', () => {
+    const links = getCanonicalLinks(
+      html(
+        '<link rel="canonical" hreflang="de" href="/de"><link rel="canonical" lang="fr" href="/fr">' +
+          '<link rel="canonical" media="print" href="/print"><link rel="canonical" type="application/pdf" href="/a.pdf">',
+      ),
+    );
+    expect(links).toEqual([]);
+  });
+
+  it('counts a canonical after an element that ends <head> early as in <body>', () => {
+    // <div> is not allowed in <head>, so the parser closes it there, as Google does.
+    const links = getCanonicalLinks('<html><head><div></div><link rel="canonical" href="/a"></head><body></body></html>');
+    expect(links).toEqual([{ href: '/a', inHead: false }]);
+  });
+
+  it('returns an empty list when there is no canonical', () => {
+    expect(getCanonicalLinks(html('<title>T</title>'))).toEqual([]);
   });
 });

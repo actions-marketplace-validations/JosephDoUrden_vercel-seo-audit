@@ -121,6 +121,55 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ userAgent: 42 })).toThrow('"userAgent" must be a string');
   });
 
+  it('accepts ignore as an array of strings', () => {
+    const config = validateConfig({ ignore: ['ROBOTS_MISSING', 'FAVICON_MISSING'] });
+    expect(config.ignore).toEqual(['ROBOTS_MISSING', 'FAVICON_MISSING']);
+  });
+
+  it('throws when ignore is not an array', () => {
+    expect(() => validateConfig({ ignore: 'ROBOTS_MISSING' })).toThrow('Error in .seoauditrc.json: "ignore" must be an array of strings');
+  });
+
+  it('throws when ignore contains non-strings', () => {
+    expect(() => validateConfig({ ignore: ['ROBOTS_MISSING', 1] })).toThrow('"ignore" must be an array of strings');
+  });
+
+  it('accepts only as an array of strings', () => {
+    expect(validateConfig({ only: ['sitemap', 'vercel'] }).only).toEqual(['sitemap', 'vercel']);
+  });
+
+  it('throws when only is not an array of strings', () => {
+    expect(() => validateConfig({ only: 'sitemap' })).toThrow('Error in .seoauditrc.json: "only" must be an array of strings');
+    expect(() => validateConfig({ only: ['sitemap', 1] })).toThrow('"only" must be an array of strings');
+  });
+
+  it('throws when only is empty', () => {
+    expect(() => validateConfig({ only: [] })).toThrow('Error in .seoauditrc.json: "only" must list at least one module');
+  });
+
+  it('accepts allowPrivate as a boolean and nothing else', () => {
+    expect(validateConfig({ allowPrivate: true }).allowPrivate).toBe(true);
+    expect(() => validateConfig({ allowPrivate: 'yes' })).toThrow('Error in .seoauditrc.json: "allowPrivate" must be a boolean');
+  });
+
+  it('accepts skipPacks as an array of strings', () => {
+    expect(validateConfig({ skipPacks: ['vercel'] }).skipPacks).toEqual(['vercel']);
+  });
+
+  it('throws when skipPacks is not an array of strings', () => {
+    expect(() => validateConfig({ skipPacks: 'vercel' })).toThrow('Error in .seoauditrc.json: "skipPacks" must be an array of strings');
+    expect(() => validateConfig({ skipPacks: ['vercel', 1] })).toThrow('"skipPacks" must be an array of strings');
+  });
+
+  it('accepts format text or agent', () => {
+    expect(validateConfig({ format: 'agent' }).format).toBe('agent');
+    expect(validateConfig({ format: 'text' }).format).toBe('text');
+  });
+
+  it('throws when format is anything else', () => {
+    expect(() => validateConfig({ format: 'json' })).toThrow('Error in .seoauditrc.json: "format" must be "text" or "agent"');
+  });
+
   it('accepts url without protocol', () => {
     const config = validateConfig({ url: 'example.com' });
     expect(config.url).toBe('example.com');

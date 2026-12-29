@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { SeoAuditConfig } from '../types.js';
 
-const CONFIG_FILE = '.seoauditrc.json';
+export const CONFIG_FILE = '.seoauditrc.json';
 
 export function loadConfig(): SeoAuditConfig | undefined {
   const filePath = resolve(process.cwd(), CONFIG_FILE);
@@ -95,6 +95,44 @@ export function validateConfig(raw: unknown): SeoAuditConfig {
       throw new Error(`Error in ${CONFIG_FILE}: "timeout" must be a positive number`);
     }
     config.timeout = obj.timeout;
+  }
+
+  if ('ignore' in obj) {
+    if (!Array.isArray(obj.ignore) || !obj.ignore.every((c): c is string => typeof c === 'string')) {
+      throw new Error(`Error in ${CONFIG_FILE}: "ignore" must be an array of strings`);
+    }
+    config.ignore = obj.ignore;
+  }
+
+  if ('only' in obj) {
+    if (!Array.isArray(obj.only) || !obj.only.every((m): m is string => typeof m === 'string')) {
+      throw new Error(`Error in ${CONFIG_FILE}: "only" must be an array of strings`);
+    }
+    if (obj.only.length === 0) {
+      throw new Error(`Error in ${CONFIG_FILE}: "only" must list at least one module`);
+    }
+    config.only = obj.only;
+  }
+
+  if ('skipPacks' in obj) {
+    if (!Array.isArray(obj.skipPacks) || !obj.skipPacks.every((p): p is string => typeof p === 'string')) {
+      throw new Error(`Error in ${CONFIG_FILE}: "skipPacks" must be an array of strings`);
+    }
+    config.skipPacks = obj.skipPacks;
+  }
+
+  if ('allowPrivate' in obj) {
+    if (typeof obj.allowPrivate !== 'boolean') {
+      throw new Error(`Error in ${CONFIG_FILE}: "allowPrivate" must be a boolean`);
+    }
+    config.allowPrivate = obj.allowPrivate;
+  }
+
+  if ('format' in obj) {
+    if (obj.format !== 'text' && obj.format !== 'agent') {
+      throw new Error(`Error in ${CONFIG_FILE}: "format" must be "text" or "agent"`);
+    }
+    config.format = obj.format;
   }
 
   return config;

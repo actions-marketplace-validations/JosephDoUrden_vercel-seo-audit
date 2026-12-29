@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { parseHtml } from '../utils/html-parser.js';
 import type { AuditContext, AuditFinding } from '../types.js';
 import { fetchPage } from '../utils/http.js';
 
@@ -11,6 +11,12 @@ const REQUIRED_FIELDS: Record<string, string[]> = {
   WebSite: ['name', 'url'],
   LocalBusiness: ['name', 'address'],
 };
+
+/** JSON-LD allows `@type` to be a string or an array of strings; anything else counts as no type. */
+function normaliseTypes(value: unknown): string[] {
+  const candidates = Array.isArray(value) ? value : [value];
+  return candidates.filter((t): t is string => typeof t === 'string' && t !== '');
+}
 
 export async function auditStructuredData(ctx: AuditContext): Promise<AuditFinding[]> {
   const findings: AuditFinding[] = [];
@@ -27,7 +33,7 @@ export async function auditStructuredData(ctx: AuditContext): Promise<AuditFindi
     }
   }
 
-  const $ = cheerio.load(html);
+  const $ = parseHtml(html);
   const scripts = $('script[type="application/ld+json"]');
 
   if (scripts.length === 0) {
@@ -88,45 +94,58 @@ export async function auditStructuredData(ctx: AuditContext): Promise<AuditFindi
         });
       }
 
-      if (!record['@type']) {
-        findings.push({
-          code: 'JSONLD_MISSING_TYPE',
-          severity: 'warning',
-          category: 'structured-data',
-          message: 'JSON-LD block missing @type',
-          explanation:
-            'Without @type, search engines cannot determine what kind of entity the data describes.',
-          suggestion: 'Add an @type property (e.g. "WebSite", "Organization", "Article").',
-          url: normalizedUrl,
-        });
-        continue;
-      }
+      // A top-level @graph carries the typed nodes; the wrapper itself has no @type.
+      const graph = record['@graph'];
+      const isGraph = normaliseTypes(record['@type']).length === 0 && Array.isArray(graph) && graph.length > 0;
+      const nodes: unknown[] = isGraph ? graph : [record];
 
-      const type = String(record['@type']);
-      detectedTypes.push(type);
+      for (const [index, node] of nodes.entries()) {
+        const entity = (typeof node === 'object' && node !== null ? node : {}) as Record<string, unknown>;
 
-      const required = REQUIRED_FIELDS[type];
-      if (required) {
-        const missing = required.filter((field) => {
-          const value = record[field];
-          if (value === undefined || value === null || value === '') return true;
-          if (Array.isArray(value) && value.length === 0) return true;
-          return false;
-        });
+        const types = normaliseTypes(entity['@type']);
 
-        if (missing.length > 0) {
+        if (types.length === 0) {
           findings.push({
-            code: 'JSONLD_EMPTY_FIELDS',
+            code: 'JSONLD_MISSING_TYPE',
             severity: 'warning',
             category: 'structured-data',
-            message: `JSON-LD ${type} missing required fields: ${missing.join(', ')}`,
+            message: isGraph ? `JSON-LD @graph node ${index} missing @type` : 'JSON-LD block missing @type',
             explanation:
-              `The ${type} schema is missing fields that Google expects for rich result eligibility.`,
-            suggestion:
-              `Add the missing properties: ${missing.join(', ')}. See https://schema.org/${type} for details.`,
-            details: { type, missingFields: missing },
+              'Without @type, search engines cannot determine what kind of entity the data describes.',
+            suggestion: 'Add an @type property (e.g. "WebSite", "Organization", "Article").',
+            ...(isGraph && { details: { graphIndex: index } }),
             url: normalizedUrl,
           });
+          continue;
+        }
+
+        detectedTypes.push(...types);
+
+        for (const type of types) {
+          const required = REQUIRED_FIELDS[type];
+          if (!required) continue;
+
+          const missing = required.filter((field) => {
+            const value = entity[field];
+            if (value === undefined || value === null || value === '') return true;
+            if (Array.isArray(value) && value.length === 0) return true;
+            return false;
+          });
+
+          if (missing.length > 0) {
+            findings.push({
+              code: 'JSONLD_EMPTY_FIELDS',
+              severity: 'warning',
+              category: 'structured-data',
+              message: `JSON-LD ${type} missing required fields: ${missing.join(', ')}`,
+              explanation:
+                `The ${type} schema is missing fields that Google expects for rich result eligibility.`,
+              suggestion:
+                `Add the missing properties: ${missing.join(', ')}. See https://schema.org/${type} for details.`,
+              details: { type, missingFields: missing, ...(isGraph && { graphIndex: index }) },
+              url: normalizedUrl,
+            });
+          }
         }
       }
     }
@@ -134,7 +153,7 @@ export async function auditStructuredData(ctx: AuditContext): Promise<AuditFindi
 
   if (detectedTypes.length > 0) {
     findings.push({
-      code: 'JSONLD_MISSING' as const,
+      code: 'JSONLD_FOUND' as const,
       severity: 'pass',
       category: 'structured-data',
       message: `Found structured data: ${detectedTypes.join(', ')}`,
